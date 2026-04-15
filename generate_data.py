@@ -30,8 +30,32 @@ def generate_registration_fee(reg_type, dept):
     base_fees = {"普通号": 10, "专家号": 50, "急诊号": 20}
     fee = base_fees.get(reg_type, 10)
     if random.random() < 0.05:
-        fee = fee * random.uniform(0.5, 1.5)
+        fee = fee * random.uniform(0.8, 1.2)
     return round(fee, 2)
+
+def generate_time_fields(visit_date, visit_time):
+    hour_ranges = {
+        "上午": (8, 12),
+        "下午": (13, 17),
+        "夜间": (17, 22)
+    }
+    start_hour, end_hour = hour_ranges.get(visit_time, (8, 12))
+    
+    registration_hour = random.randint(start_hour, max(start_hour, end_hour - 1))
+    registration_minute = random.randint(0, 59)
+    registration_time = f"{registration_hour:02d}:{registration_minute:02d}"
+    
+    waiting_minutes = random.randint(5, 120)
+    consultation_hour = registration_hour + (registration_minute + waiting_minutes) // 60
+    consultation_minute = (registration_minute + waiting_minutes) % 60
+    consultation_time = f"{consultation_hour:02d}:{consultation_minute:02d}"
+    
+    medicine_pickup_minutes = waiting_minutes + random.randint(10, 60)
+    pickup_hour = registration_hour + (registration_minute + medicine_pickup_minutes) // 60
+    pickup_minute = (registration_minute + medicine_pickup_minutes) % 60
+    medicine_pickup_time = f"{pickup_hour:02d}:{pickup_minute:02d}"
+    
+    return registration_time, consultation_time, medicine_pickup_time, waiting_minutes
 
 def generate_record(i):
     patient_id = random.choice(patient_ids)
@@ -45,6 +69,8 @@ def generate_record(i):
     base_date = datetime(2024, 1, 1) + timedelta(days=random.randint(0, 365))
     visit_date = base_date.strftime("%Y-%m-%d")
     visit_time = random.choice(time_periods)
+    
+    registration_time, consultation_time, medicine_pickup_time, waiting_minutes = generate_time_fields(visit_date, visit_time)
     
     doctor_id = random.choice(doctor_ids)
     payment_method = random.choice(payment_methods)
@@ -60,9 +86,15 @@ def generate_record(i):
         quantity = None
         unit_price = None
         total_price = None
+        medicine_pickup_time = None
     
     status_weights = [0.75, 0.15, 0.10] if has_medicine else [0.5, 0.3, 0.2]
     status = random.choices(visit_statuses, weights=status_weights)[0]
+    
+    if status in ["爽约", "退号"]:
+        consultation_time = None
+        waiting_minutes = None
+        medicine_pickup_time = None
     
     return {
         "患者ID": patient_id,
@@ -73,6 +105,10 @@ def generate_record(i):
         "就诊科室": dept,
         "挂号类型": reg_type,
         "挂号费（元）": registration_fee,
+        "挂号时间": registration_time,
+        "候诊时间（分钟）": waiting_minutes,
+        "就诊时间": consultation_time,
+        "取药时间": medicine_pickup_time,
         "药品名称": medicine,
         "药品数量": quantity,
         "药品单价（元）": unit_price,
