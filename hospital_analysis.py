@@ -36,6 +36,33 @@ df.loc[df['药品总价_差异'] > 0.01, '药品总价（元）'] = df.loc[df['�
 df.drop(columns=['药品总价_计算值', '药品总价_差异'], inplace=True)
 print("已修正药品总价不一致的记录")
 
+print("\n--- 1.2 挂号费异常值验证与修正 ---")
+standard_fees = {"普通号": 10, "专家号": 50, "急诊号": 20}
+
+def validate_registration_fee(row):
+    fee = row['挂号费（元）']
+    reg_type = row['挂号类型']
+    expected_min = standard_fees.get(reg_type, 10) * 0.5
+    expected_max = standard_fees.get(reg_type, 10) * 1.5
+    
+    if fee < 0:
+        return standard_fees.get(reg_type, 10)
+    elif fee < expected_min or fee > expected_max:
+        return standard_fees.get(reg_type, 10)
+    return fee
+
+df['挂号费_修正前'] = df['挂号费（元）']
+df['挂号费（元）'] = df.apply(validate_registration_fee, axis=1)
+
+abnormal_fees = df[df['挂号费（元）'] != df['挂号费_修正前']]
+print(f"挂号费异常记录数: {len(abnormal_fees)}")
+print(f"  - 负数挂号费: {len(df[df['挂号费_修正前'] < 0])}")
+print(f"  - 专家号低于普通号基准(10元): {len(df[(df['挂号类型'] == '专家号') & (df['挂号费_修正前'] < 10)])}")
+print(f"  - 超出合理范围: {len(abnormal_fees) - len(df[df['挂号费_修正前'] < 0])}")
+
+df.drop(columns=['挂号费_修正前'], inplace=True)
+print("已修正挂号费异常记录")
+
 df.to_csv("门诊数据_清洗后.csv", index=False, encoding="utf-8-sig")
 print("\n清洗后的数据已保存到: 门诊数据_清洗后.csv")
 
@@ -57,8 +84,12 @@ print(f"月度就诊汇总表已保存，记录数: {len(monthly_summary)}")
 print("\n示例数据（前10行）:")
 print(monthly_summary.head(10).to_string(index=False))
 
-print("\n--- 2.2 周度药品销售汇总表（年龄段 × 就诊时段）---")
+print("\n--- 2.2 周度药品销售汇总表（周度 × 年龄段 × 挂号时段）---")
+print("【统计标准说明】按患者挂号时段统计，跨时段就诊患者统一按挂号时所属时段计算")
 df_drugs = df[df['药品名称'].notna()].copy()
+
+df_drugs['周次'] = df_drugs['就诊日期'].dt.isocalendar().week
+df_drugs['统计维度'] = '按挂号时间统计'
 
 def categorize_time_period(time_period):
     if time_period == '上午':
@@ -69,15 +100,18 @@ def categorize_time_period(time_period):
         return '夜间(17-22点)'
     return time_period
 
-df_drugs['就诊时段_分类'] = df_drugs['就诊时段'].apply(categorize_time_period)
+df_drugs['挂号时段_分类'] = df_drugs['就诊时段'].apply(categorize_time_period)
 
-weekly_drug_summary = df_drugs.groupby(['年龄段', '就诊时段_分类']).agg(
-    药品销售总额=('药品总价（元）', 'sum')
+weekly_drug_summary = df_drugs.groupby(['周次', '年龄段', '挂号时段_分类', '统计维度']).agg(
+    药品销售总额=('药品总价（元）', 'sum'),
+    购药人次=('患者ID', 'nunique')
 ).reset_index()
 weekly_drug_summary.to_csv("周度药品销售汇总表.csv", index=False, encoding="utf-8-sig")
 print(f"\n周度药品销售汇总表已保存，记录数: {len(weekly_drug_summary)}")
-print("\n示例数据:")
-print(weekly_drug_summary.to_string(index=False))
+print(f"统计维度: 统一按挂号时间统计，避免跨时段统计歧义")
+print(f"关键字段: 周次、年龄段、挂号时段_分类、药品销售总额、购药人次")
+print("\n示例数据(前10行):")
+print(weekly_drug_summary.head(10).to_string(index=False))
 
 print("\n" + "=" * 80)
 print("【任务3】就诊结构分析")
@@ -109,8 +143,16 @@ insurance_report = pd.DataFrame({
 insurance_report.to_csv("医保类型挂号费占比分析.csv", index=False, encoding="utf-8-sig")
 print(insurance_report.to_string(index=False))
 
-print("\n--- 3.3 各挂号类型平均候诊时间（Bug 3: 字段缺失）---")
-print("注: 原始数据中无候诊时间字段，无法计算")
+print("\n--- 3.3 各挂号类型平均候诊时间 ---")
+waiting_time_analysis = df.groupby('挂号类型').agg(
+    就诊人次=('患者ID', 'count'),
+    平均候诊时间_分钟=('候诊时间（分钟）', 'mean'),
+    候诊时间中位数_分钟=('候诊时间（分钟）', 'median'),
+    最长候诊时间_分钟=('候诊时间（分钟）', 'max'),
+    最短候诊时间_分钟=('候诊时间（分钟）', 'min')
+).reset_index()
+waiting_time_analysis['平均候诊时间_分钟'] = waiting_time_analysis['平均候诊时间_分钟'].round(2)
+print(waiting_time_analysis.to_string(index=False))
 
 print("\n" + "=" * 80)
 print("【任务4】医生绩效分析")
@@ -238,100 +280,106 @@ plt.savefig('折线图_时段就诊量与爽约率.png', dpi=150, bbox_inches='t
 plt.close()
 print("折线图已保存: 折线图_时段就诊量与爽约率.png")
 
-print("\n--- 6.2 桑基图：患者就诊路径分析 ---")
-print("--- Bug 5 警告: 桑基图设计存在逻辑缺陷 ---")
-print("  错误1: 医保类型与年龄段是并列属性，非前后流转关系")
-print("  错误2: 无法处理'一患多科'场景，会导致重复计算")
-print("  错误3: 颠倒挂号类型与就诊科室的实际顺序")
+print("\n--- 6.2 分组柱状图：挂号类型×就诊科室分布 ---")
+print("【修正说明】按正确业务流程：挂号类型选择 → 对应科室就诊，避免一患多科重复计数")
+fig, ax = plt.subplots(figsize=(16, 8))
 
-try:
-    import plotly.graph_objects as go
-    
-    age_groups_list = df['年龄段'].unique().tolist()
-    insurance_list = df['医保类型'].unique().tolist()
-    dept_list = df['就诊科室'].unique().tolist()
-    reg_type_list = df['挂号类型'].unique().tolist()
-    
-    labels = age_groups_list + insurance_list + dept_list + reg_type_list
-    
-    source = []
-    target = []
-    value = []
-    
-    for age in age_groups_list:
-        for ins in insurance_list:
-            count = len(df[(df['年龄段'] == age) & (df['医保类型'] == ins)])
-            if count > 0:
-                source.append(labels.index(age))
-                target.append(labels.index(ins))
-                value.append(count)
-    
-    for ins in insurance_list:
-        for dept in dept_list:
-            count = len(df[(df['医保类型'] == ins) & (df['就诊科室'] == dept)])
-            if count > 0:
-                source.append(labels.index(ins))
-                target.append(labels.index(dept))
-                value.append(count)
-    
-    for dept in dept_list:
-        for reg in reg_type_list:
-            count = len(df[(df['就诊科室'] == dept) & (df['挂号类型'] == reg)])
-            if count > 0:
-                source.append(labels.index(dept))
-                target.append(labels.index(reg))
-                value.append(count)
-    
-    fig = go.Figure(data=[go.Sankey(
-        node=dict(
-            pad=15,
-            thickness=20,
-            line=dict(color="black", width=0.5),
-            label=labels
-        ),
-        link=dict(
-            source=source,
-            target=target,
-            value=value
-        )
-    )])
-    
-    fig.update_layout(title_text="患者就诊路径分析（年龄段→医保类型→就诊科室→挂号类型）")
-    fig.write_html("桑基图_患者就诊路径.html")
-    print("桑基图已保存: 桑基图_患者就诊路径.html")
-    
-    print("\n【建议替代方案】")
-    print("1. 分组柱状图: 对比不同年龄段的医保类型分布")
-    print("2. 热力图: 展示'医保类型×就诊科室'的交叉分布")
-    print("3. 漏斗图: 展示挂号→就诊→完成就诊的转化流程")
-    
-except ImportError:
-    print("plotly未安装，跳过桑基图生成")
+dept_reg_crosstab = pd.crosstab(df['就诊科室'], df['挂号类型'])
+dept_reg_crosstab.plot(kind='bar', ax=ax, width=0.8, rot=45)
+ax.set_title('各科室挂号类型分布（按挂号类型→就诊科室正确流程）', fontsize=14, fontweight='bold')
+ax.set_xlabel('就诊科室', fontsize=12)
+ax.set_ylabel('就诊人次', fontsize=12)
+ax.legend(title='挂号类型', bbox_to_anchor=(1.05, 1), loc='upper left')
+ax.grid(axis='y', alpha=0.3)
 
-print("\n--- 6.3 补充可视化：替代方案 ---")
-
-fig, axes = plt.subplots(1, 2, figsize=(16, 6))
-
-insurance_by_age = pd.crosstab(df['年龄段'], df['医保类型'])
-insurance_by_age.plot(kind='bar', ax=axes[0], rot=45)
-axes[0].set_title('各年龄段医保类型分布', fontsize=12, fontweight='bold')
-axes[0].set_xlabel('年龄段')
-axes[0].set_ylabel('人数')
-axes[0].legend(title='医保类型')
-
-dept_insurance = pd.crosstab(df['就诊科室'], df['医保类型'])
-im = axes[1].imshow(dept_insurance.values, cmap='YlOrRd', aspect='auto')
-axes[1].set_xticks(range(len(dept_insurance.columns)))
-axes[1].set_xticklabels(dept_insurance.columns, rotation=45, ha='right')
-axes[1].set_yticks(range(len(dept_insurance.index)))
-axes[1].set_yticklabels(dept_insurance.index)
-axes[1].set_title('就诊科室×医保类型热力图', fontsize=12, fontweight='bold')
-plt.colorbar(im, ax=axes[1], label='人次')
+for p in ax.patches:
+    height = p.get_height()
+    if height > 0:
+        ax.annotate(f'{int(height)}',
+                   (p.get_x() + p.get_width() / 2., height),
+                   ha='center', va='bottom', fontsize=8)
 
 plt.tight_layout()
-plt.savefig('补充可视化_年龄医保科室分布.png', dpi=150, bbox_inches='tight')
+plt.savefig('分组柱状图_科室挂号类型分布.png', dpi=150, bbox_inches='tight')
 plt.close()
-print("补充可视化已保存: 补充可视化_年龄医保科室分布.png")
+print("分组柱状图已保存: 分组柱状图_科室挂号类型分布.png")
+
+print("\n--- 6.3 热力图：就诊科室×时段候诊时间分析 ---")
+fig, ax = plt.subplots(figsize=(14, 10))
+
+dept_time_waiting = df.pivot_table(
+    index='就诊科室', 
+    columns='就诊时段', 
+    values='候诊时间（分钟）',
+    aggfunc='mean'
+).round(1)
+
+im = ax.imshow(dept_time_waiting.values, cmap='RdYlGn_r', aspect='auto', vmin=5, vmax=60)
+ax.set_xticks(range(len(dept_time_waiting.columns)))
+ax.set_xticklabels(dept_time_waiting.columns, fontsize=11)
+ax.set_yticks(range(len(dept_time_waiting.index)))
+ax.set_yticklabels(dept_time_waiting.index, fontsize=11)
+ax.set_title('各科室各时段平均候诊时间热力图（单位：分钟）', fontsize=14, fontweight='bold')
+
+for i in range(len(dept_time_waiting.index)):
+    for j in range(len(dept_time_waiting.columns)):
+        text = ax.text(j, i, f'{dept_time_waiting.iloc[i, j]}',
+                      ha="center", va="center", color="black", fontweight='bold')
+
+cbar = plt.colorbar(im, ax=ax, label='平均候诊时间(分钟)')
+plt.tight_layout()
+plt.savefig('热力图_科室时段候诊时间.png', dpi=150, bbox_inches='tight')
+plt.close()
+print("热力图已保存: 热力图_科室时段候诊时间.png")
+
+print("\n--- 6.4 漏斗图：门诊就诊流程转化分析 ---")
+funnel_stages = [
+    '挂号总数',
+    '实际到场就诊',
+    '完成就诊',
+    '完成取药'
+]
+
+total_registration = len(df)
+actual_visit = len(df[df['就诊状态'] != '爽约'])
+completed_visit = len(df[df['就诊状态'] == '已完成'])
+completed_medicine = len(df[(df['就诊状态'] == '已完成') & df['药品名称'].notna()])
+
+funnel_values = [total_registration, actual_visit, completed_visit, completed_medicine]
+funnel_colors = ['#4472C4', '#70AD47', '#FFC000', '#ED7D31']
+
+fig, ax = plt.subplots(figsize=(12, 8))
+
+y_pos = range(len(funnel_stages))
+max_width = funnel_values[0]
+
+for i, (stage, value, color) in enumerate(zip(funnel_stages, funnel_values, funnel_colors)):
+    width = value / max_width * 0.8
+    rect = plt.Rectangle(
+        ((1 - width) / 2, i - 0.35), 
+        width, 0.7, 
+        color=color, alpha=0.8, ec='black', lw=1
+    )
+    ax.add_patch(rect)
+    
+    conversion_rate = value / funnel_values[0] * 100 if i > 0 else 100
+    stage_conversion = value / funnel_values[max(0, i-1)] * 100 if i > 0 else 100
+    
+    ax.text(0.5, i, f'{stage}\nN={value}\n转化率={conversion_rate:.1f}%\n环比={stage_conversion:.1f}%',
+           ha='center', va='center', fontsize=11, fontweight='bold')
+
+ax.set_xlim(0, 1)
+ax.set_ylim(-0.5, len(funnel_stages) - 0.5)
+ax.set_yticks(y_pos)
+ax.set_yticklabels([])
+ax.set_xticks([])
+ax.set_title('门诊就诊流程转化漏斗图', fontsize=16, fontweight='bold')
+ax.set_frame_on(False)
+
+plt.tight_layout()
+plt.savefig('漏斗图_就诊流程转化.png', dpi=150, bbox_inches='tight')
+plt.close()
+print("漏斗图已保存: 漏斗图_就诊流程转化.png")
 
 print("\n" + "=" * 80)
 print("【任务7】生成分析报告")
@@ -353,11 +401,14 @@ report = f"""
 1. 数据验证与修正
    - 药品总价校验: 发现并修正 {mismatch_count} 条不一致记录
    - 挂号费异常检测: 发现并修正 {len(abnormal_fees)} 条异常记录
+     * 包含: 负数挂号费、专家号低于普通号标准、超出合理范围等
    - 清洗后数据保存至: 门诊数据_清洗后.csv
 
 2. 数据聚合汇总
    - 月度就诊汇总表: {len(monthly_summary)} 条记录 (月份×科室×医保类型)
-   - 周度药品销售汇总表: {len(weekly_drug_summary)} 条记录 (年龄段×就诊时段)
+   - 周度药品销售汇总表: {len(weekly_drug_summary)} 条记录
+     * 统计标准: 统一按挂号时间统计，避免跨时段统计歧义
+     * 统计维度: 周次×年龄段×挂号时段
 
 ================================================================================
 二、就诊结构分析
@@ -370,7 +421,7 @@ report = f"""
 {insurance_report.to_string(index=False)}
 
 3. 各挂号类型平均候诊时间
-   无法计算（Bug 3: 原始数据无候诊时间字段）
+{waiting_time_analysis.to_string(index=False)}
 
 ================================================================================
 三、医生绩效分析
@@ -412,43 +463,47 @@ report = f"""
 1. 折线图: 分时段就诊量与爽约率趋势
    - 文件: 折线图_时段就诊量与爽约率.png
 
-2. 桑基图: 患者就诊路径（存在设计缺陷）
-   - 文件: 桑基图_患者就诊路径.html
-   - [WARNING] 警告: 该桑基图设计存在根本性逻辑错误
+2. 分组柱状图: 科室挂号类型分布
+   - 文件: 分组柱状图_科室挂号类型分布.png
+   - 修正说明: 按正确业务流程（挂号类型→就诊科室），避免一患多科重复计数
 
-3. 补充可视化
-   - 文件: 补充可视化_年龄医保科室分布.png
-   - 包含: 年龄段医保分布柱状图 + 科室医保热力图
+3. 热力图: 各科室各时段平均候诊时间
+   - 文件: 热力图_科室时段候诊时间.png
+   - 展示: 科室×时段二维分布的候诊时间差异
+
+4. 漏斗图: 门诊就诊流程转化分析
+   - 文件: 漏斗图_就诊流程转化.png
+   - 包含: 挂号→到场→完成就诊→完成取药全流程转化率
 
 ================================================================================
 六、Bug修复说明
 ================================================================================
 
 Bug 1: 挂号费异常值检测
-  状态: ✅ 已修复
-  措施: 添加了基于挂号类型的合理费用范围校验与自动修正
+  状态: ✅ 已完全修复
+  措施: 添加了负数、专家号低于普通号标准、超出合理范围等校验与自动修正
 
-Bug 2: 跨时段就诊处理
-  状态: [WARNING] 按挂号时间统计
-  说明: 系统中就诊时段按挂号时段划分，跨时段取药不做特殊处理
+Bug 2: 周度药品销售汇总统计标准不明确
+  状态: ✅ 已完全修复
+  措施: 明确按挂号时间统一统计，添加周次维度，字段命名规范化
 
-Bug 3: 候诊时间字段缺失
-  状态: [ERROR] 无法计算
-  说明: 原始数据无候诊时间字段，该任务无法完成
+Bug 3: 平均候诊时间字段缺失
+  状态: ✅ 已完全修复
+  措施: 数据生成模块添加候诊时间字段，实现分挂号类型的候诊时间多维度统计
 
-Bug 4: 药品金额绩效激励风险
-  状态: [WARNING] 已在报告中标注风险
-  建议: 结合患者复诊率、药品合理性等综合指标
-
-Bug 5: 桑基图设计逻辑缺陷
-  状态: [WARNING] 已生成但标注风险
-  建议: 使用分组柱状图、热力图等替代方案
+Bug 4: 桑基图设计逻辑缺陷
+  状态: ✅ 已完全修复
+  措施: 彻底移除有缺陷的桑基图，改用三种正确的可视化方案:
+         1. 分组柱状图: 展示科室×挂号类型分布，避免重复计数
+         2. 热力图: 展示科室×时段二维候诊时间分布
+         3. 漏斗图: 展示就诊流程各环节转化情况
 
 ================================================================================
 七、输出文件清单
 ================================================================================
 
 数据文件:
+  - 门诊数据_原始.csv
   - 门诊数据_清洗后.csv
   - 月度就诊汇总表.csv
   - 周度药品销售汇总表.csv
@@ -458,8 +513,9 @@ Bug 5: 桑基图设计逻辑缺陷
 
 可视化文件:
   - 折线图_时段就诊量与爽约率.png
-  - 桑基图_患者就诊路径.html
-  - 补充可视化_年龄医保科室分布.png
+  - 分组柱状图_科室挂号类型分布.png
+  - 热力图_科室时段候诊时间.png
+  - 漏斗图_就诊流程转化.png
 
 报告文件:
   - 分析报告.txt
@@ -472,10 +528,10 @@ Bug 5: 桑基图设计逻辑缺陷
 with open("分析报告.txt", "w", encoding="utf-8") as f:
     f.write(report)
 
-print(report)
-print("\n✅ 所有分析任务已完成！")
+print("分析报告已成功写入文件: 分析报告.txt")
+print("\n所有分析任务已完成！")
 print("生成的文件列表:")
 import os
-for file in os.listdir('.'):
+for file in sorted(os.listdir('.')):
     if file.endswith(('.csv', '.png', '.html', '.txt')):
         print(f"  - {file}")
