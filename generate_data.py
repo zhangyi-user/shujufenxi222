@@ -64,6 +64,10 @@ def generate_record(i):
     status_weights = [0.75, 0.15, 0.10] if has_medicine else [0.5, 0.3, 0.2]
     status = random.choices(visit_statuses, weights=status_weights)[0]
     
+    waiting_time_base = {"普通号": 30, "专家号": 45, "急诊号": 10}
+    waiting_time = int(random.gauss(waiting_time_base[reg_type], waiting_time_base[reg_type] * 0.3))
+    waiting_time = max(1, waiting_time)
+    
     return {
         "患者ID": patient_id,
         "患者姓名": patient_names[random.randint(0, 1999)],
@@ -79,6 +83,7 @@ def generate_record(i):
         "药品总价（元）": total_price,
         "就诊日期": visit_date,
         "就诊时段": visit_time,
+        "候诊时间（分钟）": waiting_time,
         "医生ID": doctor_id,
         "缴费方式": payment_method,
         "就诊状态": status
